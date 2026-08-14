@@ -18,6 +18,10 @@ import {
   PURCHASE_CTA_LABEL,
   WAITLIST_CTA_LABEL,
 } from "@/lib/marketing/purchase-cta";
+// Imported rather than restated: this is the constant the Stripe call reads for
+// `payment_method_collection`, so a test that agrees with it agrees with what
+// actually happens to the visitor's card. See the guard in "purchase mode".
+import { SIGNUP_REQUIRES_CARD } from "@/lib/legal/commercial-facts";
 
 const KEY = "NEXT_PUBLIC_PURCHASE_CTA_ENABLED";
 const original = process.env[KEY];
@@ -92,45 +96,53 @@ describe("purchase mode", () => {
   });
 
   it("discloses the trial terms next to the button", () => {
-    // ⚠️ HISTORY, wrong in both directions now — see the identical note on
-    // PURCHASE_CTA_LABEL in purchase-cta.ts. This test previously asserted
-    // /cancel/i, on the belief that a card is captured at sign-up; corrected
-    // 2026-08-09 to /subscrib/i once sign-up was confirmed to take no card.
-    // On 2026-08-13 sign-up was rewired into Stripe checkout (#186) and a card
-    // IS captured now, and the 2026-08-09 rewrite of ctaSubtext() dropped
-    // "subscri(be/ption)" from the copy entirely in favour of stating plainly
-    // WHEN the card is charged — so /subscrib/i stopped matching anything and
-    // silently pinned wording that no longer exists. Corrected 2026-08-18 to
-    // check for that same "when" disclosure via /charg/i instead.
+    // Four facts a buyer is entitled to before clicking: how long the free
+    // period runs, whether a card is taken now, whether anything is charged
+    // during it, and that they can get out before it ends.
+    //
+    // ⚠️ This assertion has now been wrong TWICE, in opposite directions —
+    // /cancel/i pinned "a card is captured at sign-up" (corrected 9 Aug when it
+    // was not), then /subscrib/i pinned "no card yet, one later" (broken 13 Aug
+    // when sign-up started taking one). Each time the test agreed with the copy
+    // and both were behind the software. Hence the card half is no longer
+    // spelled out here at all: it is derived from SIGNUP_REQUIRES_CARD below,
+    // which is the constant Stripe itself reads.
     set("true");
     const text = ctaSubtext();
     expect(text).toMatch(/14 days free/i);
     expect(text).toMatch(/card/i);
-    // Says WHEN a card is taken, which is the part a visitor needs.
-    expect(text).toMatch(/charg/i);
+    expect(text).toMatch(/nothing charged/i);
+    expect(text).toMatch(/cancel/i);
   });
 
-  it("discloses that a card IS required at sign-up, because one now is", () => {
-    // ⚠️ INVERTED 2026-08-18. Until 2026-08-13 this test correctly guarded
-    // against the real defect it still describes below — sign-up genuinely took
-    // no card, so claiming otherwise next to "Get started" was false. On
-    // 2026-08-13 sign-up was rewired to lead into Stripe checkout (#186,
-    // "a card IS required at sign-up"), which made a card requirement true and
-    // therefore made THIS test's old assertions (`not.toMatch(/card required
-    // at sign-?up/i)`, `toMatch(/no card needed/i)`) the false statement being
-    // pinned in place instead. Flipped to match current, correct behaviour.
+  it("says the same thing about the card as the software does", () => {
+    // THE regression guard, rewritten 2026-08-14 to stop encoding an answer.
     //
-    // Original defect this guarded, preserved for context: this exact claim
-    // once shipped next to every "Get started" button on both sites, while the
-    // signup page one click later said "No credit card required" — two
-    // contradictory statements about the visitor's card, on a product taking
-    // real ones. The product's answer to "is a card required at sign-up" has
-    // changed since, but the two surfaces must still agree with each other —
-    // see the byte-identical purchase-cta.ts pairing with mmcbuild-marketing.
+    // It used to assert `/no card needed/i` — true on 9 August, false from 13
+    // August when #186 routed sign-up through Stripe checkout, and it failed
+    // here for a day afterwards. An earlier version asserted the opposite and
+    // was also, later, wrong. A test naming ONE side of a flag is a third place
+    // for the claim to live, so it goes stale exactly when the flag flips: at
+    // the moment the copy most needs guarding.
+    //
+    // So it no longer says which way the answer goes. It says the subtext and
+    // SIGNUP_REQUIRES_CARD must agree — and that constant is what the Stripe
+    // call reads for `payment_method_collection`, so agreeing with it is
+    // agreeing with what actually happens to the visitor's card.
+    //
+    // The original defect stays covered either way: "card required at sign-up"
+    // next to every button while the signup page said "No credit card
+    // required" now fails whichever of the two is the lie.
     set("true");
     const text = ctaSubtext();
-    expect(text).toMatch(/card required/i);
-    expect(text).not.toMatch(/no card needed/i);
+
+    if (SIGNUP_REQUIRES_CARD) {
+      expect(text).toMatch(/card required/i);
+      expect(text).not.toMatch(/no (credit )?card/i);
+    } else {
+      expect(text).toMatch(/no (credit )?card/i);
+      expect(text).not.toMatch(/card required/i);
+    }
   });
 
   it("does not use wording that overstates the commitment", () => {
@@ -147,21 +159,19 @@ describe("purchase mode", () => {
     // later empties or softens it while the label stays silent, a card gets
     // captured off a button that never mentioned one.
     //
-    // ⚠️ The /charg|bill/ assertion was dropped on 2026-08-09, on the belief
-    // that sign-up took no card and so nothing was ever charged from it. Once
-    // sign-up was rewired into Stripe checkout on 2026-08-13 (#186) that belief
-    // no longer held, and /subscrib/i (substituted at the time) stopped
-    // matching once the copy was rewritten to state plainly WHEN the now-real
-    // card is charged. Restored 2026-08-18 as /charg/i — the intent of the
-    // test is unchanged and still enforced: the subtext stays load-bearing
-    // whenever the label itself is silent.
+    // ⚠️ The specific WORDING assertion here has churned twice (/charg|bill/
+    // dropped 9 Aug, /subscrib/ broken 13 Aug) because each version described
+    // the offer of the week. The test's actual intent never changed, so it now
+    // asserts only that: the subtext is non-empty and mentions the card
+    // whenever the label is silent about it. Which sentence it uses to do that
+    // is the copy's business, and is pinned against the software one test up.
     set("true");
     const labelMentionsOffer = /trial|free|\$|month/i.test(PURCHASE_CTA_LABEL);
     if (!labelMentionsOffer) {
       const text = ctaSubtext();
       expect(text).not.toBe("");
       expect(text).toMatch(/card/i);
-      expect(text).toMatch(/charg/i);
+      expect(text).toMatch(/14 days/i);
     }
   });
 });
