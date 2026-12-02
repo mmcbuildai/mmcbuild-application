@@ -4,6 +4,7 @@ import { sendEmail } from "@/lib/email/resend";
 import { PLANS, normalizePlanId, type PlanId } from "@/lib/stripe/plans";
 import { MODEL_REGISTRY } from "@/lib/ai/models/registry";
 import { generateDailyReportPdf, type DailyReportData } from "@/lib/reporting/daily-report-pdf";
+import { isOperatorEmail } from "@/lib/auth/operator";
 
 /**
  * Daily founder digest — Karen + Karthik, every night, as a PDF attachment.
@@ -33,19 +34,36 @@ import { generateDailyReportPdf, type DailyReportData } from "@/lib/reporting/da
  * 4) Needs Attention. See daily-report-pdf.ts's file header for what an
  * earlier version of this report had and why it was cut back to this.
  *
- * EVERYTHING IS SCOPED TO REAL USERS. `profiles.seat_type` distinguishes
- * `internal` (staff/QA/dogfooding seats — includes literal test domains like
- * e2e-test.mmcbuild.local) from real customer seats (`beta`, `external`,
- * `viewer`). At the point this filtering was added, 46 of 63 profiles across
- * 42 of 45 orgs were internal — a report of "the business" that counted them
- * wasn't a report of the business. `realProfileIds`/`realOrgIds` are computed
- * ONCE up front (a plain profiles fetch — data volume here is small) and
- * every other query in this function filters against them: `created_by` rows
- * (compliance/build/quote runs, signups themselves) against `realProfileIds`,
- * org-only rows (subscriptions, ai_usage_log, stuck uploads) against
- * `realOrgIds`. A `created_by` that's null is NOT counted as real — we can't
- * confirm attribution, so per the REGULATED-tier rule ("flag ambiguity
- * rather than assume"), it's excluded rather than guessed.
+ * EVERYTHING IS SCOPED TO REAL USERS — BY EMAIL, NOT `seat_type`. A real
+ * customer is anyone who is NOT a platform operator (`isOperatorEmail`,
+ * `@/lib/auth/operator` — the same allowlist every other cross-org/global
+ * surface in this app gates on, e.g. `admin/beta-activity-global`) and NOT a
+ * synthetic E2E test account (`@e2e-test.mmcbuild.local`, per
+ * `tests/e2e/fixtures.ts`'s `TEST_EMAIL_SUFFIX`).
+ *
+ * `seat_type` was used for this from 2026-08-20 to 2026-12-02 and is WRONG:
+ * it is a per-ORG role (does this profile have a full seat in ITS OWN org,
+ * vs an external/viewer guest invited into someone else's) and its column
+ * default is `'internal'`. Every normal self-signup — the only signup path
+ * this product has — creates its owner profile without setting `seat_type`
+ * at all (`provisionUser`'s `self_signup` branch, `src/lib/auth/provision.ts`),
+ * so it falls to that default. The result: EVERY real paying customer's own
+ * account was `seat_type: 'internal'`, and the old `.neq("seat_type",
+ * "internal")` filter silently excluded every one of them from this report,
+ * forever — confirmed live 2026-12-02 against production (3 real Oct/Nov
+ * signups, 0 of them platform staff, all 3 stored as `seat_type: 'internal'`
+ * and so invisible to every report since). `provision.ts`'s doc comment
+ * already names this exact trap for role ("every self-signup is an owner of
+ * something") — `seat_type` inherits it for the identical reason.
+ *
+ * `realProfileIds`/`realOrgIds` are computed ONCE up front (a plain profiles
+ * fetch — data volume here is small) and every other query in this function
+ * filters against them: `created_by` rows (compliance/build/quote runs,
+ * signups themselves) against `realProfileIds`, org-only rows (subscriptions,
+ * ai_usage_log, stuck uploads) against `realOrgIds`. A `created_by` that's
+ * null is NOT counted as real — we can't confirm attribution, so per the
+ * REGULATED-tier rule ("flag ambiguity rather than assume"), it's excluded
+ * rather than guessed.
  *
  * AI SPEND IS RECOMPUTED FROM RAW TOKENS, NOT `estimated_cost_usd`. That
  * column is poisoned by SCRUM-121 (see registry.ts / router.ts history): the
@@ -95,6 +113,20 @@ function productBucketForAiFunction(fn: string | null): ProductBucket {
   return "other";
 }
 
+// Same synthetic-account suffix tests/e2e/fixtures.ts seeds E2E users under
+// (TEST_EMAIL_SUFFIX). Not importable from there (test-only module), so
+// mirrored here — see the file header for why this, not seat_type, is how
+// "real user" is decided.
+const E2E_TEST_EMAIL_SUFFIX = "@e2e-test.mmcbuild.local";
+
+export function isRealCustomerEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const normalised = email.toLowerCase();
+  if (isOperatorEmail(normalised)) return false;
+  if (normalised.endsWith(E2E_TEST_EMAIL_SUFFIX)) return false;
+  return true;
+}
+
 export const dailyFounderReport = inngest.createFunction(
   { id: "daily-founder-report", name: "Daily Founder Report" },
   { cron: "TZ=Australia/Sydney 0 21 * * *" },
@@ -108,10 +140,10 @@ export const dailyFounderReport = inngest.createFunction(
       // against this, so it has to resolve first. ---
       const { data: allProfilesRaw, error: allProfilesError } = await admin
         .from("profiles")
-        .select("id, org_id, seat_type");
+        .select("id, org_id, email");
       if (allProfilesError) throw allProfilesError;
-      const allProfiles = (allProfilesRaw ?? []) as { id: string; org_id: string; seat_type: string }[];
-      const realProfiles = allProfiles.filter((p) => p.seat_type !== "internal");
+      const allProfiles = (allProfilesRaw ?? []) as { id: string; org_id: string; email: string }[];
+      const realProfiles = allProfiles.filter((p) => isRealCustomerEmail(p.email));
       const realProfileIds = realProfiles.map((p) => p.id);
       const realOrgIds = Array.from(new Set(realProfiles.map((p) => p.org_id)));
       // PostgREST's `.in("col", [])` returns zero rows rather than erroring —
@@ -143,7 +175,7 @@ export const dailyFounderReport = inngest.createFunction(
         admin
           .from("profiles")
           .select("full_name, email, org_id, created_at")
-          .neq("seat_type", "internal")
+          .in("id", realProfileIds)
           .gte("created_at", since)
           .order("created_at"),
         admin
@@ -170,7 +202,7 @@ export const dailyFounderReport = inngest.createFunction(
         admin
           .from("profiles")
           .select("id", { count: "exact", head: true })
-          .neq("seat_type", "internal")
+          .in("id", realProfileIds)
           .gte("created_at", since7d),
         admin
           .from("subscriptions")
