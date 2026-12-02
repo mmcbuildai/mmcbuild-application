@@ -18,6 +18,13 @@ export const DEFAULT_OPERATOR_EMAILS = [
   // need operator access or the all-orgs page bounces her to /dashboard.
   "karen.engel43@gmail.com",
   "karen.burns43@yahoo.com.au",
+  // Karthik's own dogfooding accounts — both self-signed-up with the org name
+  // "MMC Build", which is how one surfaced in "Engagement — Real Users" on the
+  // daily founder report (found 2026-12-02, same day the seat_type-based real-
+  // user filter was replaced with this allowlist in #204). Without these two
+  // here, his own product usage counts as a customer's.
+  "rao.kar@gmail.com",
+  "a.karthik.rao@gmail.com",
 ];
 
 /** The full, normalised operator allowlist (defaults + ADMIN_EMAILS env). */
