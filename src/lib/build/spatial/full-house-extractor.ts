@@ -301,6 +301,41 @@ const ELEVATION_TYPES = new Set([
   "elevation_other",
 ]);
 
+/**
+ * Pick the PDF bytes (base64) to hand to the sheet-decomposer fallback.
+ *
+ * BUG THIS FIXES (Karen, Sentry MMCBUILD-APPLICATION-7 / "We can't process
+ * this design", 2026-12-02/03). `rasterizePdfToPng` — which the decomposer
+ * always calls first — hardcodes `pages: "1"`; it has no page parameter. The
+ * decomposer is a Tier-2 fallback written for a DIFFERENT failure shape (a
+ * CAD model-space dump: many drawing tiles packed onto ONE page, which is
+ * page 1 of that export). Handing it the ORIGINAL multi-page document for an
+ * ordinary multi-sheet set — the common case — means it always rasterises
+ * and analyses page 1, regardless of which page the floor plan is actually
+ * on. On the plan that failed: the classifier correctly tagged page 2 as
+ * `floor_plan_ground` (confidence 0.95) and the standard extractor failed on
+ * it for some other reason; the fallback then analysed page 1 — the SITE
+ * PLAN, also correctly classified — found no floor-plan tile on it (correct:
+ * there isn't one), and rejected the whole-image fallback as a site plan
+ * (also correct — it is one). The floor plan itself was never looked at.
+ *
+ * Fix: when the page that failed is already isolated as its own single-page
+ * PDF slice (`floorPageBase64s`, built so every extractor sees page 1 of a
+ * one-page document), hand the decomposer THAT slice — page 1 of it is then
+ * genuinely the floor-plan page. Only fall back to the original full document
+ * when no specific floor page was identified at all (nothing better to try).
+ */
+export function selectDecomposerInputBase64(
+  floorPages: FloorPagePlan[],
+  floorPageBase64s: (string | null)[],
+  failedStorey: number | undefined,
+  fullDocumentBase64: string,
+): string {
+  const index = floorPages.findIndex((f) => f.storey === failedStorey);
+  const slice = index >= 0 ? floorPageBase64s[index] : null;
+  return slice ?? fullDocumentBase64;
+}
+
 export async function extractFullHouse(
   pdfBase64: string,
   options?: { floorPlanPageOverride?: number },
@@ -702,7 +737,13 @@ export async function extractFullHouse(
     const { decomposeSheetAndExtractFloorPlan } = await import(
       "./sheet-decomposer"
     );
-    const pdfBytes = Buffer.from(pdfBase64, "base64");
+    const decomposerInputBase64 = selectDecomposerInputBase64(
+      floorPages,
+      floorPageBase64s,
+      floorPlanResult?.storey,
+      pdfBase64,
+    );
+    const pdfBytes = Buffer.from(decomposerInputBase64, "base64");
     const decompResult = await decomposeSheetAndExtractFloorPlan(pdfBytes);
     console.log(
       `[extractFullHouse] sheet decomposer: drawings=${decompResult.drawingsDetected}, attempts=${decompResult.attempts.length}, layout=${decompResult.layout ? "ok" : "fail"}`,
