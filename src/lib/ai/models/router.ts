@@ -2,6 +2,7 @@
  * Model Router — maps AI functions to the best available model with fallback chains.
  */
 
+import * as Sentry from "@sentry/nextjs";
 import { MODEL_REGISTRY, type AIFunction, type ModelDefinition } from "./registry";
 import { callProvider, type ModelCallOptions, type ModelCallResult } from "./call";
 import { trackUsage } from "./tracker";
@@ -58,6 +59,19 @@ export function route(fn: AIFunction): ModelDefinition {
 /**
  * Call an AI model with automatic fallback on provider failure.
  * Logs usage to ai_usage_log.
+ *
+ * Wrapped in a `gen_ai.invoke_agent` span so Sentry groups the routing
+ * decision (which model answered, whether it was a fallback) as the parent
+ * of the `gen_ai.chat` span the Anthropic/OpenAI SDK instrumentation already
+ * creates automatically inside `callProvider` — deliberately NOT a second
+ * manual chat span, which would double-count tokens/cost against the one the
+ * SDK integration already produces. `setConversationId` groups every model
+ * call belonging to one check/run (Comply, Build, Quote) under one
+ * Conversation in Sentry. Prompt/response content is never attached to
+ * either span — the project's existing `sendDefaultPii: false` (see
+ * `sentry.server.config.ts`) already keeps the Anthropic/OpenAI
+ * integrations' `recordInputs`/`recordOutputs` off by default, matching the
+ * REGULATED no-PII posture for user-uploaded plan content.
  */
 export async function callModel(
   fn: AIFunction,
@@ -67,6 +81,28 @@ export async function callModel(
   }
 ): Promise<ModelCallResult> {
   const chain = ROUTING_TABLE[fn];
+
+  Sentry.setConversationId(options.checkId ?? null);
+
+  return Sentry.startSpan(
+    {
+      op: "gen_ai.invoke_agent",
+      name: `invoke_agent ${fn}`,
+      attributes: {
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": fn,
+      },
+    },
+    async (agentSpan) => callModelAttempts(fn, chain, options, agentSpan)
+  );
+}
+
+async function callModelAttempts(
+  fn: AIFunction,
+  chain: string[],
+  options: ModelCallOptions & { orgId?: string; checkId?: string },
+  agentSpan: Sentry.Span
+): Promise<ModelCallResult> {
   let lastError: Error | null = null;
 
   for (let i = 0; i < chain.length; i++) {
@@ -79,6 +115,11 @@ export async function callModel(
     try {
       const result = await callProvider(model, options);
       const latencyMs = Date.now() - startTime;
+
+      agentSpan.setAttributes({
+        "gen_ai.response.model": model.modelId,
+        "mmc.was_fallback": isFallback,
+      });
 
       if (result.usage.cacheCreationTokens || result.usage.cacheReadTokens) {
         console.log(
@@ -129,7 +170,10 @@ export async function callModel(
     }
   }
 
-  throw lastError ?? new Error(`All models failed for function: ${fn}`);
+  const finalError = lastError ?? new Error(`All models failed for function: ${fn}`);
+  agentSpan.setStatus({ code: 2, message: "internal_error" });
+  agentSpan.setAttribute("error.type", finalError.name);
+  throw finalError;
 }
 
 function estimateCost(
