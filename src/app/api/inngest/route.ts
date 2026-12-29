@@ -28,7 +28,6 @@ import { syncStripeSubscription } from "@/lib/inngest/functions/sync-stripe-subs
 import { syncHubspotListing } from "@/lib/inngest/functions/sync-hubspot-listing";
 import { runTest3DExtractionFn } from "@/lib/inngest/functions/run-test-3d-extraction";
 import { notifyNewProfessional } from "@/lib/inngest/functions/notify-new-professional";
-import { reapStuckJobs } from "@/lib/inngest/functions/reap-stuck-jobs";
 import { purgeSupersededPlans } from "@/lib/inngest/functions/purge-superseded-plans";
 import { remindComplianceExpiry } from "@/lib/inngest/functions/remind-compliance-expiry";
 import { remindTrialEnding } from "@/lib/inngest/functions/remind-trial-ending";
@@ -36,7 +35,10 @@ import { dailyFounderReport } from "@/lib/inngest/functions/daily-founder-report
 
 export const { GET, POST, PUT } = serve({
   client: inngest,
-  functions: [testFunction, processPlan, extractDesignAttributes, runComplianceCheck, processKbDocument, classifyRdCommit, processCertification, sendRemediationEmail, notifyRemediationResponse, runDesignOptimisation, runCostEstimation, runSupplierComparison, ingestCostRates, sendEnquiryNotification, sendReviewNotification, generateTrainingContent, issueTrainingCertificate, syncStripeSubscription, syncHubspotListing, runTest3DExtractionFn, notifyNewProfessional, reapStuckJobs, purgeSupersededPlans, remindComplianceExpiry, remindTrialEnding, dailyFounderReport],
+  // reapStuckJobs is NOT here any more — it is a Vercel cron at /api/cron/reap-stuck-jobs
+  // (src/lib/jobs/reap-stuck-jobs.ts). As an Inngest */5 cron with 4 steps it was 43,200 of the
+  // 50,000 monthly executions and paused the whole account when the cap hit (2026-12-30).
+  functions: [testFunction, processPlan, extractDesignAttributes, runComplianceCheck, processKbDocument, classifyRdCommit, processCertification, sendRemediationEmail, notifyRemediationResponse, runDesignOptimisation, runCostEstimation, runSupplierComparison, ingestCostRates, sendEnquiryNotification, sendReviewNotification, generateTrainingContent, issueTrainingCertificate, syncStripeSubscription, syncHubspotListing, runTest3DExtractionFn, notifyNewProfessional, purgeSupersededPlans, remindComplianceExpiry, remindTrialEnding, dailyFounderReport],
   // Force Inngest to call back to the production URL instead of the
   // deployment-specific URL which is behind Vercel Deployment Protection.
   serveHost: process.env.NEXT_PUBLIC_APP_URL || undefined,
